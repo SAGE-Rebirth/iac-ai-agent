@@ -1,0 +1,65 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Order events queue with a dead-letter queue and failure alarm
+
+Parameters:
+  Environment:
+    Type: String
+    Default: production
+    AllowedValues: [staging, production]
+
+Resources:
+  QueueKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Encrypts order events
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: "*"
+
+  FailedOrderEvents:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub order-events-failed-${Environment}
+      KmsMasterKeyId: !Ref QueueKey
+      MessageRetentionPeriod: 1209600 # 14 days, the SQS maximum
+
+  OrderEvents:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub order-events-${Environment}
+      KmsMasterKeyId: !Ref QueueKey
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt FailedOrderEvents.Arn
+        maxReceiveCount: 5
+
+  FailedEventsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: At least one order event failed five times
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt FailedOrderEvents.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  QueueUrl:
+    Description: Queue URL for the API
+    Value: !Ref OrderEvents
+  QueueArn:
+    Description: Queue ARN for IAM policies
+    Value: !GetAtt OrderEvents.Arn

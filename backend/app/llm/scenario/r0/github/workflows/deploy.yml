@@ -1,0 +1,64 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # lets the job assume the AWS role without stored keys
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/orders-api:${{ github.sha }}
+        run: |
+          docker build --tag "$IMAGE" .
+          docker push "$IMAGE"
+
+  deploy:
+    needs: biuld
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Roll out
+        env:
+          CLUSTER: ${{ vars.EKS_CLUSTER }}
+          IMAGE: ${{ steps.ecr.outputs.registry }}/orders-api:${{ github.sha }}
+        run: |
+          aws eks update-kubeconfig --name "$CLUSTER"
+          # Set the image before applying, so the placeholder tag never reaches the cluster.
+          kubectl set image --local -f kubernetes/api.yaml api="$IMAGE" -o yaml | kubectl apply -f -
+          kubectl apply -f kubernetes/scaling.yaml
+          kubectl rollout status deployment/orders-api --namespace orders --timeout 5m
