@@ -1,0 +1,108 @@
+name: groundplan
+
+x-backend: &backend
+  build: ./backend
+  image: groundplan-backend
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://groundplan:${POSTGRES_PASSWORD:?run "make env" first}@db:5432/groundplan
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:?run "make env" first}
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  LLM_MODE: ${LLM_MODE:-auto}
+  LLM_MODEL: ${LLM_MODEL:-gemini/gemini-3.8-flash}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  # Optional. Only used to assume the read-only roles that customers create.
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: groundplan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run "make env" first}
+      POSTGRES_DB: groundplan
+    volumes: [db:/var/lib/postgresql]
+    networks: [data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U groundplan]
+      interval: 3s
+      retries: 20
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: [alembic, upgrade, head]
+    environment: *app-env
+    networks: [data]
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    <<: *backend
+    environment:
+      <<: *app-env
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-}
+      TRUST_PROXY: "true"
+    networks: [data, edge]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 5s
+      start_period: 30s
+
+  # Scale with: docker compose up -d --scale worker=4
+  worker:
+    <<: *backend
+    command: [python, -m, app.worker]
+    environment:
+      <<: *app-env
+      VALIDATOR_URL: http://validator:8090
+    networks: [data, edge, sandbox]
+    stop_grace_period: 5m  # finish the current step before stopping
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      validator: { condition: service_healthy }
+
+  # Handles untrusted files, so it gets no secrets, no database and no internet access.
+  validator:
+    build: ./validator
+    image: groundplan-validator
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    pids_limit: 256
+    networks: [sandbox]
+
+  web:
+    build: ./frontend
+    image: groundplan-web
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["127.0.0.1:${PORT:-8080}:8080"]
+    networks: [edge]
+    depends_on:
+      api: { condition: service_healthy }
+
+networks:
+  edge:
+  data: { internal: true }
+  sandbox: { internal: true }
+
+volumes:
+  db:

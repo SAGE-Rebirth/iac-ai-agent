@@ -1,0 +1,6 @@
+{"summary":"Sound for a small team. Set up the VPC peering before the first deploy, and rehearse a database restore.",
+"items":[
+{"severity":"high","area":"reliability","title":"The API can't reach the database until the VPCs are peered","detail":"The plan assumes peering between the cluster and data networks, but doesn't create it. Add the peering connection and routes before deploying.","file":"terraform/network.tf"},
+{"severity":"medium","area":"operations","title":"The failure alarm notifies nobody","detail":"Add an SNS topic or chat integration as an alarm action, or failed orders will go unnoticed.","file":"cloudformation/messaging.yaml"},
+{"severity":"medium","area":"security","title":"Outbound pod traffic is unrestricted","detail":"The network policy covers incoming traffic only. Add egress rules for Postgres, SQS and DNS once those addresses are known.","file":"kubernetes/api.yaml"},
+{"severity":"low","area":"cost","title":"Check the instance size after two weeks","detail":"db.t4g.medium is a safe start. Performance Insights will show whether a smaller class is enough.","file":"terraform/database.tf"}]}

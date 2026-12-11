@@ -1,0 +1,10 @@
+{"name":"orders-api","summary":"A containerised orders API on an existing EKS cluster, with a private Postgres database, an order events queue and deployment from GitHub.","region":"us-east-1",
+"components":[
+{"id":"api","name":"Orders API","service":"Kubernetes Deployment on EKS","purpose":"Serves order requests"},
+{"id":"db","name":"Orders database","service":"Amazon RDS for PostgreSQL","purpose":"Stores orders"},
+{"id":"events","name":"Order events","service":"Amazon SQS","purpose":"Hands work to background consumers"},
+{"id":"delivery","name":"Deployment","service":"GitHub Actions","purpose":"Builds and rolls out each merge to main"}],
+"constraints":["The EKS cluster already exists","The database must not be reachable from the internet","Small team, so prefer managed services"],
+"questions":[
+{"id":"availability","text":"How should the database handle an availability zone outage?","why":"A standby fails over in about a minute, but roughly doubles the database bill.","options":["Standby in a second zone","Single zone, restore from backup"],"default":"Standby in a second zone"},
+{"id":"retention","text":"How long should database backups be kept?","why":"Sets the point-in-time recovery window and backup storage.","options":["7 days","14 days","35 days"],"default":"14 days"}]}

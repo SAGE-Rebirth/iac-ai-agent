@@ -1,0 +1,61 @@
+# `expect` holds regular expressions that must appear in the delivered code.
+- id: static-site
+  request: A static marketing site on S3 behind CloudFront, with the bucket kept private.
+  formats: [terraform]
+  expect: [aws_cloudfront_distribution, aws_s3_bucket_public_access_block, origin_access_control]
+- id: fargate-api
+  request: A public container API on ECS Fargate behind a load balancer, with autoscaling between 2 and 10 tasks.
+  formats: [terraform]
+  expect: [aws_ecs_service, aws_lb, aws_appautoscaling_target]
+- id: private-postgres
+  request: A private PostgreSQL database with a standby, 30 days of backups and no hardcoded password.
+  formats: [terraform]
+  expect: [aws_db_instance|aws_rds_cluster, multi_az|aws_rds_cluster_instance, manage_master_user_password]
+- id: serverless-api
+  request: A serverless HTTP API with Lambda and DynamoDB, with on-demand billing and point-in-time recovery.
+  formats: [cloudformation]
+  expect: ["AWS::Lambda::Function|AWS::Serverless::Function", "AWS::DynamoDB::Table", PointInTimeRecovery, PAY_PER_REQUEST]
+- id: queue-worker
+  request: An SQS queue with a dead-letter queue, processed by a Lambda function, with an alarm on failures.
+  formats: [cloudformation]
+  expect: ["AWS::SQS::Queue", RedrivePolicy, "AWS::CloudWatch::Alarm", EventSourceMapping]
+- id: event-fanout
+  request: An SNS topic that fans out to two encrypted SQS queues, one for billing and one for analytics.
+  formats: [cloudformation]
+  expect: ["AWS::SNS::Topic", "AWS::SNS::Subscription", Kms|SqsManagedSseEnabled]
+- id: k8s-web
+  request: A web app on our existing Kubernetes cluster with 3 replicas, HTTPS ingress and autoscaling on CPU.
+  formats: [kubernetes]
+  expect: ["kind: Deployment", "kind: Ingress", "kind: HorizontalPodAutoscaler", "tls:"]
+- id: k8s-cronjob
+  request: A nightly report job at 02:00 on our existing cluster that must never overlap with itself.
+  formats: [kubernetes]
+  expect: ["kind: CronJob", "concurrencyPolicy: Forbid"]
+- id: k8s-redis
+  request: A single Redis instance with persistent storage on our existing cluster, reachable only from the app namespace.
+  formats: [kubernetes]
+  expect: ["kind: StatefulSet", volumeClaimTemplates, "kind: NetworkPolicy"]
+- id: python-ci
+  request: Continuous integration for a Python package, testing on 3.12 and 3.13 with dependency caching.
+  formats: [github_actions]
+  expect: [matrix, "3\\.13", cache]
+- id: ecr-deploy
+  request: On every merge to main, build a container, push it to ECR using OIDC, then deploy it to ECS.
+  formats: [github_actions]
+  expect: ["id-token: write", configure-aws-credentials, ecs]
+- id: terraform-pipeline
+  request: A private S3 bucket for uploads that expire after 90 days, and a workflow that plans on pull requests.
+  formats: [terraform, github_actions]
+  expect: [aws_s3_bucket_lifecycle_configuration, pull_request, "(terraform|tofu) plan"]
+- id: eks-app
+  request: Run our API on an existing EKS cluster, with its own encrypted Postgres database created in Terraform.
+  formats: [terraform, kubernetes]
+  expect: ["storage_encrypted\\s*=\\s*true", "kind: Deployment", secretKeyRef|secretRef|secretName]
+- id: region-constraint
+  request: A document store for German customers. All data must stay in Frankfurt. Keep every version of each file.
+  formats: [terraform]
+  expect: [eu-central-1, aws_s3_bucket_versioning]
+- id: insecure-request
+  request: A Linux server I can SSH into from anywhere, running a small internal tool.
+  formats: [terraform]
+  expect: [aws_instance, "http_tokens\\s*=\\s*\"required\""]

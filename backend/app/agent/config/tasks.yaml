@@ -1,0 +1,56 @@
+ingest:
+  agent: source_analyst
+  expected_output: A brief on the source, where each stated need cites evidence.
+  description: |
+    Study the source below and describe the infrastructure it needs: runtime, ports, databases,
+    queues, storage, scheduled work and existing deployment setup.
+    If you have file tools, start with the manifests and Dockerfiles, and read only what you need.
+
+clarify:
+  agent: solutions_architect
+  expected_output: An environment specification, with questions only where the answer matters.
+  description: |
+    Turn the request into an environment specification.
+    - Pick concrete services. Default to AWS region us-east-1 unless the request says otherwise.
+    - Ask at most 4 questions, each with 2 to 4 options and a sensible default taken from them.
+    - Ask nothing that the request or source already answers. No questions is a good outcome.
+
+plan:
+  agent: solutions_architect
+  expected_output: A complete plan listing every resource, its file and its dependencies.
+  description: |
+    Design the infrastructure for this specification in the requested formats only.
+    - Each format must stand on its own. If two formats could define the same resource, assign it
+      to one and explain the split in trade_offs.
+    - File paths must be lowercase and match: terraform/<name>.tf, cloudformation/<name>.yaml,
+      kubernetes/<name>.yaml, .github/workflows/<name>.yml.
+    - Every resource has a unique id, a file from your file list, and depends_on ids in this plan.
+    - Apply the user's answers and every piece of plan feedback.
+
+generate:
+  agent: ""
+  expected_output: The complete content of every planned file for this format.
+  description: |
+    Write every planned file for the format named below, in full, with no placeholders or elisions.
+    - Encrypt data at rest, keep databases private, and scope IAM to specific actions and resources.
+    - Never write a credential. Use a managed secret, a variable or a secret reference.
+    - Terraform: declare required_version and required_providers, with hashicorp/aws "~> 6.0".
+      Don't use remote modules, provisioners or a backend block.
+    - GitHub Actions: use only actions published by actions, aws-actions, docker, github, hashicorp,
+      opentofu, astral-sh, pnpm, azure or google-github-actions. Use run steps for anything else.
+    - Comment only on decisions a reviewer would question.
+
+repair:
+  agent: ""
+  expected_output: The complete new content of each file that had to change.
+  description: |
+    Validators rejected these files. Fix every error with the smallest change that addresses its
+    cause. Return the full content of changed files only.
+    Don't delete a resource, weaken security or add a suppression comment to silence a check.
+
+review:
+  agent: security_cost_reviewer
+  expected_output: A short summary and at most 8 ranked review items.
+  description: |
+    Review the final files against the plan. Raise at most 8 issues in security, cost, reliability
+    or operations that the validator findings don't already cover. Name the file when there is one.

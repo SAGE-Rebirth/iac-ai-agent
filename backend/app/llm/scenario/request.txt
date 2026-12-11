@@ -1,0 +1,2 @@
+Production environment for our orders API on AWS.
+It's a containerised Node service that will run on our existing EKS cluster. It needs a private Postgres database and a queue for order events, with failed messages kept for inspection. Deploy from GitHub on every merge to main. We're a small team, so keep it simple to operate.

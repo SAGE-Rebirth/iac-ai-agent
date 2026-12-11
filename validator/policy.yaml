@@ -1,0 +1,46 @@
+# Checkov rules that block a run. Other failed checks are reported as warnings, because open-source
+# Checkov has no severities and treats a missing tag as seriously as a public database.
+blocking:
+  # Public exposure
+  - CKV_AWS_17    # RDS instance is publicly accessible
+  - CKV_AWS_20    # S3 bucket allows public read
+  - CKV_AWS_57    # S3 bucket allows public write
+  - CKV_AWS_24    # SSH open to the internet
+  - CKV_AWS_25    # RDP open to the internet
+  # Encryption at rest
+  - CKV_AWS_3     # EBS volume
+  - CKV_AWS_16    # RDS instance
+  - CKV_AWS_96    # Aurora cluster
+  # Excessive privilege
+  - CKV_AWS_1     # IAM policy document grants *:*
+  - CKV_AWS_62    # IAM policy grants *:*
+  - CKV_AWS_63    # IAM policy allows every action
+  - CKV_K8S_16    # Privileged container
+  - CKV_K8S_17    # Shares the host PID namespace
+  - CKV_K8S_18    # Shares the host IPC namespace
+  - CKV_K8S_19    # Shares the host network namespace
+  - CKV_K8S_20    # Allows privilege escalation
+  - CKV_K8S_23    # May run as root
+  - CKV_K8S_27    # Mounts the Docker socket
+  - CKV2_GHA_1    # Workflow has write-all permissions
+  # Credentials and injection
+  - CKV_AWS_41    # Credentials in a provider block
+  - CKV_AWS_45    # Credentials in Lambda environment variables
+  - CKV_AWS_46    # Credentials in EC2 user data
+  - CKV_GHA_1     # Unsecure workflow commands allowed
+  - CKV_GHA_2     # Shell injection from untrusted input
+  - CKV_GHA_3     # curl called with secrets
+
+# Owners whose GitHub Actions may be used. Any other action is third-party code that would run with
+# the repository's secrets, so it needs a person to add it here first.
+trusted_action_owners:
+  - actions
+  - aws-actions
+  - astral-sh
+  - azure
+  - docker
+  - github
+  - google-github-actions
+  - hashicorp
+  - opentofu
+  - pnpm
