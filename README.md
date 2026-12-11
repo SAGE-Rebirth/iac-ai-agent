@@ -1,54 +1,48 @@
-# HierarchicalCrewAutomationForIacWithLlmManagement Crew
+# Groundplan
 
-Welcome to the HierarchicalCrewAutomationForIacWithLlmManagement Crew project, powered by [crewAI](https://crewai.com). This template is designed to help you set up a multi-agent AI system with ease, leveraging the powerful and flexible framework provided by crewAI. Our goal is to enable your agents to collaborate effectively on complex tasks, maximizing their collective intelligence and capabilities.
+**Infrastructure code that's been checked before you read it.** Describe an environment, or point at a GitHub repo or AWS account. AI agents draft a plan and, once you approve it, write Terraform, CloudFormation, Kubernetes manifests and GitHub Actions. Real validators mark what's wrong, and the agents fix it.
 
-## Installation
+![A plan with the resources that failed validation circled in red](docs/images/plan.png)
 
-Ensure you have Python >=3.10 <3.13 installed on your system. This project uses [UV](https://docs.astral.sh/uv/) for dependency management and package handling, offering a seamless setup and execution experience.
-
-First, if you haven't already, install uv:
-
-```bash
-pip install uv
-```
-
-Next, navigate to your project directory and install the dependencies:
-
-(Optional) Lock the dependencies and install them by using the CLI command:
-```bash
-crewai install
-```
-### Customizing
-
-**Add your `OPENAI_API_KEY` into the `.env` file**
-
-- Modify `src/hierarchical_crew_automation_for_iac_with_llm_management/config/agents.yaml` to define your agents
-- Modify `src/hierarchical_crew_automation_for_iac_with_llm_management/config/tasks.yaml` to define your tasks
-- Modify `src/hierarchical_crew_automation_for_iac_with_llm_management/crew.py` to add your own logic, tools and specific args
-- Modify `src/hierarchical_crew_automation_for_iac_with_llm_management/main.py` to add custom inputs for your agents and tasks
-
-## Running the Project
-
-To kickstart your crew of AI agents and begin task execution, run this from the root folder of your project:
+## Try it
+You need Docker and Make. No API key is required.
 
 ```bash
-$ crewai run
+make env   # creates .env with fresh secrets
+make up    # builds and starts everything on http://localhost:8080
 ```
 
-This command initializes the hierarchical_crew_automation_for_iac_with_llm_management Crew, assembling the agents and assigning them tasks as defined in your configuration.
+Without a key, Groundplan runs in **demo mode**: agent replies are scripted for one sample project, while the workflow, validators and repair loop are real. For live mode, set `GEMINI_API_KEY` in `.env` and run `make up` again.
 
-This example, unmodified, will run the create a `report.md` file with the output of a research on LLMs in the root folder.
+## How it works
+1. **Understand.** An agent reads your description, repo or account, and asks only questions that would change the design.
+2. **Plan.** You get a drawing of every resource, with assumptions, trade-offs and cost drivers. Nothing is written until you approve.
+3. **Write.** A specialist agent writes each format.
+4. **Check.** OpenTofu, cfn-lint, kubeconform, actionlint, Checkov and a built-in policy run in a sandbox with no secrets and no internet access.
+5. **Repair.** Errors go back to the agent that wrote the file, up to three times. Every revision is kept, so you can see what changed.
+6. **Deliver.** Download the code or open a pull request. Groundplan never deploys anything.
 
-## Understanding Your Crew
+![The change an agent made to fix a validation error](docs/images/repair.png)
 
-The hierarchical_crew_automation_for_iac_with_llm_management Crew is composed of multiple AI agents, each with unique roles, goals, and tools. These agents collaborate on a series of tasks, defined in `config/tasks.yaml`, leveraging their collective skills to achieve complex objectives. The `config/agents.yaml` file outlines the capabilities and configurations of each agent in your crew.
+## Engineering highlights
+- **Agents can't approve their own work.** Only validators can mark a run "Validated", and a validator that didn't run never counts as a pass.
+- **Runs survive crashes.** Steps are checkpointed in Postgres and workers hold leases. If a worker is killed mid-run, another one continues from the last finished step.
+- **Predictable orchestration.** A CrewAI Flow controls the steps, and agents return typed, checked output.
+- **Built for untrusted input.** Repo contents and model output are both treated as hostile. The [threat model](docs/threat-model.md) covers real bypasses that were found and fixed.
+- **Tested at every level.** 130 unit and integration tests, plus a browser test with accessibility scans in light and dark themes.
 
-## Support
+Read more: [architecture](docs/architecture.md), [threat model](docs/threat-model.md), [AWS setup](docs/aws.md), [demo script](docs/demo.md).
 
-For support, questions, or feedback regarding the HierarchicalCrewAutomationForIacWithLlmManagement Crew or crewAI.
-- Visit our [documentation](https://docs.crewai.com)
-- Reach out to us through our [GitHub repository](https://github.com/joaomdmoura/crewai)
-- [Join our Discord](https://discord.com/invite/X4JWnZnxPb)
-- [Chat with our docs](https://chatg.pt/DWjSBZn)
+## Development
+```bash
+(cd frontend && npm ci)
+make test    # unit and integration tests, in throwaway containers
+make lint    # linting and strict types
+make e2e     # browser test against the running app
+make evals   # scores live output on 15 scenarios; needs a key and uses tokens
+```
 
-Let's create wonders together with the power and simplicity of crewAI.
+Built with Python, FastAPI, CrewAI, Gemini, PostgreSQL, React and TypeScript.
+
+## Status
+The live Gemini integration is tested against a local stand-in for Google's API, including tool calls, retries and rejected keys. It hasn't been run against the real service yet, so output quality is still unmeasured.
