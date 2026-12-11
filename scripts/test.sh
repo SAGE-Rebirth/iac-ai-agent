@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 name="groundplan-test-$$"
-trap 'docker rm -f "$name-db" "$name-validator" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -fv "$name-db" "$name-validator" >/dev/null 2>&1 || true' EXIT
 
 docker build -q -t groundplan-validator validator
 docker run -d --name "$name-db" -e POSTGRES_USER=groundplan -e POSTGRES_PASSWORD=groundplan \

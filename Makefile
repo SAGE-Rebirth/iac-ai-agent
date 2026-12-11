@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help env up down logs test lint e2e user evals
+.PHONY: help env up down clean logs test lint e2e user evals
 
 help: ## Show this list
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/' | expand -t 10
@@ -15,6 +15,14 @@ up: ## Build and start everything on http://localhost:8080
 
 down: ## Stop everything and keep the data
 	docker compose down
+
+# Compose insists on these variables even to tear down, so placeholders let this work without .env.
+# The shared postgres base image is kept, because other projects may use it.
+clean: ## Remove this project's containers, images and volumes (DELETES THE DATABASE)
+	@ids=$$(docker ps -aq --filter name='^groundplan-test-'); test -z "$$ids" || docker rm -fv $$ids
+	POSTGRES_PASSWORD=unused ENCRYPTION_KEY=unused docker compose -p groundplan down --volumes --remove-orphans
+	docker image rm -f groundplan-backend groundplan-validator groundplan-web
+	docker image prune -f --filter label=com.docker.compose.project=groundplan
 
 logs: ## Follow the API and worker logs
 	docker compose logs -f api worker

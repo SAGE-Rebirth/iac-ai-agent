@@ -40,6 +40,7 @@ make test    # unit and integration tests, in throwaway containers
 make lint    # linting and strict types
 make e2e     # browser test against the running app
 make evals   # scores live output on 15 scenarios; needs a key and uses tokens
+make clean   # removes this project's containers, images and volumes, including the database
 ```
 
 Built with Python, FastAPI, CrewAI, Gemini, PostgreSQL, React and TypeScript.
