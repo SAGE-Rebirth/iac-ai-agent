@@ -17,8 +17,9 @@ until curl -fsS "http://127.0.0.1:$(port "$name-validator" 8090)/healthz" >/dev/
 
 echo "== Validator"
 # Test packages are installed in a temporary folder, because the image only has runtime ones.
+# Pinned to the versions in validator/uv.lock. Starlette's test client needs httpx2.
 docker run --rm -v "$PWD/validator/tests:/srv/tests:ro" --tmpfs /tmp:exec groundplan-validator sh -c \
-  'HOME=/tmp uv pip install -q --no-cache --python /srv/.venv --target /tmp/dev pytest httpx &&
+  'HOME=/tmp uv pip install -q --no-cache --python /srv/.venv --target /tmp/dev pytest==9.2.0 httpx2==2.18.1 &&
    PYTHONPATH=/tmp/dev:/srv python -m pytest -q -p no:cacheprovider /srv/tests'
 
 echo "== Backend"
