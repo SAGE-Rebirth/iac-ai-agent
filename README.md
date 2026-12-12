@@ -29,7 +29,7 @@ Without a key, GroundPlan IAC AI Agent runs in **demo mode**: agent replies are 
 - **Runs survive crashes.** Steps are checkpointed in Postgres and workers hold leases. If a worker is killed mid-run, another one continues from the last finished step.
 - **Predictable orchestration.** A CrewAI Flow controls the steps, and agents return typed, checked output.
 - **Built for untrusted input.** Repo contents and model output are both treated as hostile. The [threat model](docs/threat-model.md) covers real bypasses that were found and fixed.
-- **Tested at every level.** 130 unit and integration tests, plus a browser test with accessibility scans in light and dark themes.
+- **Tested at every level.** 190 unit and integration tests, plus a browser test with accessibility scans in light and dark themes.
 
 Read more: [architecture](docs/architecture.md), [threat model](docs/threat-model.md), [AWS setup](docs/aws.md), [demo script](docs/demo.md).
 
