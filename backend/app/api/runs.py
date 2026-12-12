@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import structlog
-from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Cookie, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import func, select
@@ -14,17 +14,24 @@ from sqlalchemy import func, select
 from app.agent.schemas import Format, Report, RunState
 from app.api.deps import Db, Me, owned_connection, owned_run, rate_limit
 from app.config import get_settings
-from app.db.models import Artifact, Run, RunEvent, ValidationReport, Workspace
+from app.db.models import Artifact, Membership, Run, RunEvent, UserSession, ValidationReport, Workspace
 from app.db.runs import MODE_CHANGED, TERMINAL, append_event, files_at, month_start, tokens_this_month
 from app.db.session import transaction
 from app.delivery.bundle import validation_markdown, zip_bundle
 from app.delivery.github import DeliveryError, open_pull_request
 from app.llm.demo import scenario_request
-from app.security import decrypt, redact
+from app.security import decrypt, redact, token_digest
 from app.sources.repo import SourceError, parse_repo_url
 
 log = structlog.get_logger()
 router = APIRouter(prefix="/runs", tags=["runs"])
+
+# A stream ends after this long and the browser reconnects, which repeats the sign-in check. Runs
+# waiting for answers never end on their own, so without it a stream could stay open forever.
+STREAM_SECONDS = 15 * 60
+# How often an open stream confirms that its session is still signed in and can see the run.
+RECHECK_SECONDS = 30
+POLL_SECONDS = 0.7
 
 
 class PromptSource(BaseModel):
@@ -139,6 +146,12 @@ def _detail(db: Db, run: Run) -> RunDetail:
 def _continue(db: Db, run: Run, phase: str, event: str, message: str, **changes: Any) -> None:
     if run.llm_mode != get_settings().effective_llm_mode:
         raise HTTPException(409, MODE_CHANGED)
+    # Tokens count toward the month a run was created in. Continuing an old run would spend tokens that
+    # no allowance counts, so a run created on the 31st couldn't be used to get around the next one.
+    if run.created_at < month_start():
+        raise HTTPException(
+            409, "This run is from an earlier month, so it can't continue. Cancel it and start a new run."
+        )
     run.state = {**run.state, "phase": phase, **changes}
     run.status, run.error = "queued", None
     append_event(db, run, phase, event, {"message": message})
@@ -309,18 +322,42 @@ def _events_after(run_id: uuid.UUID, seq: int) -> tuple[list[dict[str, Any]], bo
         return events, status is None or (status in TERMINAL and len(rows) < 200)
 
 
+def _still_allowed(digest: str, run_id: uuid.UUID) -> bool:
+    """The session is unexpired and its user can still see the run, for example after a sign-out."""
+    with transaction() as db:
+        found = db.scalar(
+            select(func.count())
+            .select_from(UserSession)
+            .join(Membership, Membership.user_id == UserSession.user_id)
+            .join(Run, Run.workspace_id == Membership.workspace_id)
+            .where(UserSession.token_digest == digest, UserSession.expires_at > func.now(), Run.id == run_id)
+        )
+        return bool(found)
+
+
 @router.get("/{run_id}/events")
 def events(
     run_id: uuid.UUID, request: Request, db: Db, me: Me,
     last_event_id: Annotated[int, Header(ge=0)] = 0, after: Annotated[int, Query(ge=0)] = 0,
+    groundplan_session: Annotated[str, Cookie()] = "",
 ) -> StreamingResponse:  # fmt: skip
     """Server-sent events from the stored log. A reconnect replays everything after Last-Event-ID."""
     owned_run(db, me, run_id)
+    digest = token_digest(groundplan_session)
 
     async def stream() -> AsyncIterator[str]:
         seq, idle = max(last_event_id, after), 0
+        loop = asyncio.get_running_loop()
+        deadline, recheck = loop.time() + STREAM_SECONDS, loop.time() + RECHECK_SECONDS
         yield "retry: 2000\n\n"
         while not await request.is_disconnected():
+            if loop.time() >= deadline:
+                return  # no "end" event, so the browser reconnects and signs in again
+            if loop.time() >= recheck:
+                if not await asyncio.to_thread(_still_allowed, digest, run_id):
+                    yield "event: end\ndata: {}\n\n"
+                    return
+                recheck = loop.time() + RECHECK_SECONDS
             batch, finished = await asyncio.to_thread(_events_after, run_id, seq)
             for event in batch:
                 seq = event["seq"]
@@ -331,7 +368,7 @@ def events(
             idle = 0 if batch else idle + 1
             if idle % 20 == 19:
                 yield ": keep-alive\n\n"
-            await asyncio.sleep(0.7)
+            await asyncio.sleep(POLL_SECONDS)
 
     headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
     return StreamingResponse(stream(), media_type="text/event-stream", headers=headers)

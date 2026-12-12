@@ -55,11 +55,24 @@ _WHOLE = [
     re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]+"),
 ]
 _URL_PASSWORD = re.compile(r"(\b[a-z][a-z0-9+.\-]*://[^\s:/@]*:)([^\s@/]+)(@)", re.I)
-# Literal assignments only: references such as ${VAR}, var.x and <placeholder> stay readable.
+# Literal assignments only: references such as ${VAR}, var.x and <placeholder> stay readable, quoted or not.
+# A quoted value runs to its own closing quote, so a passphrase with spaces or an apostrophe is hidden whole.
+_VALUE = (
+    r"""(?P<q>["'])?(?!\$|var\.|<|\{\{|!|data\.|local\.|aws_)(?P<val>(?(q)(?:(?!(?P=q))[^\n]){6,}|[^\s"',;]{6,}))"""
+)
 _ASSIGNMENT = re.compile(
     r"""(?P<key>[\w\-.]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\w\-]*"""
-    r"""["']?\s*[:=]\s*)(?P<q>["']?)(?P<val>(?!\$|var\.|<|\{\{|!|data\.|local\.|aws_)[^\s"',;]{6,})""",
+    rf"""["']?\s*[:=]\s*){_VALUE}""",
     re.I,
+)
+# Keys that hold a secret under a name the rule above can't use without catching words like "author":
+# docker config "auth", kubeconfig "client-key-data".
+_EXACT_KEY = re.compile(rf"""(?P<key>(?<![\w-])["']?(?:auth|[\w-]*key-data)["']?\s*[:=]\s*){_VALUE}""", re.I)
+# .netrc entries, wherever the file was renamed to. The tokens may share a line or each have their own,
+# up to the next entry: "machine host" then "login me" then "password value".
+_NETRC = re.compile(
+    r"(^[ \t]*(?:machine[ \t]+\S+|default)\b(?:(?!^[ \t]*(?:machine|default)\b)[\s\S]){0,500}?\bpassword[ \t]+)(\S+)",
+    re.I | re.M,
 )
 
 
@@ -73,7 +86,9 @@ def redact_credentials(text: str) -> str:
 def redact(text: str) -> str:
     text = redact_credentials(text)
     text = _URL_PASSWORD.sub(rf"\1{REDACTED}\3", text)
-    return _ASSIGNMENT.sub(lambda m: f"{m['key']}{m['q']}{REDACTED}", text)
+    text = _NETRC.sub(rf"\1{REDACTED}", text)
+    text = _EXACT_KEY.sub(lambda m: f"{m['key']}{m['q'] or ''}{REDACTED}", text)
+    return _ASSIGNMENT.sub(lambda m: f"{m['key']}{m['q'] or ''}{REDACTED}", text)
 
 
 def contains_credential(text: str) -> bool:

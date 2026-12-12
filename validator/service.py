@@ -34,6 +34,131 @@ PATH = re.compile(
 # Comments may sit between any two tokens, so allow for them rather than assuming a tidy line.
 _GAP = r"(?:\s|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*"
 PROVISIONER = re.compile(rf'\bprovisioner\b{_GAP}(?:"[^"\n]*"|[A-Za-z_][\w-]*){_GAP}\{{')
+# `tofu init -backend=false` never looks at backends, so a backend that ships state to an outside
+# address would still validate. Only an empty partial config, filled in by whoever runs init, passes.
+_LABEL = r'(?:"(?:[^"\\\n]|\\.)*"|[A-Za-z_][\w-]*)'
+BACKEND = re.compile(rf"(?:\bbackend\b{_GAP}{_LABEL}|\bcloud\b){_GAP}\{{(?!{_GAP}\}})")
+# The first label of every data block, decoded before comparing, so \u escapes can't disguise it.
+DATA_TYPE = re.compile(rf"\bdata\b{_GAP}({_LABEL}){_GAP}{_LABEL}{_GAP}\{{")
+# These read files on the machine that runs `apply`. The bundle holds only .tf files, so nothing
+# legitimate is left for them to read. Variables hide the path from `tofu validate`, hence a ban.
+HOST_FILE = re.compile(rf"\b(?:file\w*|templatefile|pathexpand|abspath){_GAP}\(")
+# Arguments that name a local file to upload, such as aws_s3_object.source or aws_lambda_function.filename.
+LOCAL_PATH_ARG = re.compile(rf"\b(filename|source)\b{_GAP}=(?!=)")
+# Resources whose `source` names something remote rather than a local file.
+REMOTE_SOURCE_TYPES = {"aws_s3_object_copy"}
+BLOCK_HEADER = re.compile(rf"^\s*(resource|data)\s+({_LABEL})\s+{_LABEL}\s*$")
+# Redirecting or unverifying provider traffic hands signed requests to someone else.
+PROVIDER_OVERRIDE = re.compile(
+    rf"\bendpoints\b{_GAP}\{{|\b(?:http_proxy|https_proxy|insecure|custom_ca_bundle)\b{_GAP}=(?!=)"
+)
+HEREDOC = re.compile(r"<<-?([A-Za-z_][\w-]*)[ \t]*\n")
+
+
+def _hcl_unescape(label: str) -> str:
+    """The value of an HCL label, quoted or bare."""
+    if not label.startswith('"'):
+        return label
+    body = label[1:-1]
+    body = re.sub(r"\\U([0-9A-Fa-f]{8})|\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m[1] or m[2], 16)), body)
+    return re.sub(r"\\(.)", r"\1", body)
+
+
+class Hcl:
+    """Just enough of an HCL lexer to tell code from strings and comments, and to match braces.
+
+    `code` is the text with comments blanked. `skeleton` also blanks the literal parts of strings and
+    the braces in heredocs, so a "}" inside a string can't make a block look closed. Interpolations
+    stay as code, since `"${file(var.p)}"` runs. Positions match the original text, so line numbers
+    still work.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        code, skel = list(text), list(text)
+
+        def blank(chars: list[str], start: int, end: int) -> None:
+            for k in range(start, min(end, len(chars))):
+                chars[k] = " "
+
+        # "str" is inside quotes, "interp" inside ${ }, "brace" a { } within an interpolation.
+        stack: list[str] = []
+        i, n = 0, len(text)
+        while i < n:
+            top = stack[-1] if stack else None
+            if top == "str":
+                if text[i] == "\\":
+                    blank(skel, i, i + 2)
+                    i += 2
+                elif text[i] == '"':
+                    stack.pop()
+                    i += 1
+                elif text.startswith(("${", "%{"), i):
+                    blank(skel, i, i + 2)
+                    stack.append("interp")
+                    i += 2
+                else:
+                    blank(skel, i, i + 1)
+                    i += 1
+                continue
+            if text[i] == "#" or text.startswith("//", i):
+                end = text.find("\n", i)
+                end = n if end < 0 else end
+                blank(code, i, end)
+                blank(skel, i, end)
+                i = end
+            elif text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                end = n if end < 0 else end + 2
+                blank(code, i, end)  # newlines too: a block header may continue after the comment
+                blank(skel, i, end)
+                i = end
+            elif text[i] == '"':
+                stack.append("str")
+                i += 1
+            elif heredoc := HEREDOC.match(text, i):
+                # Runs to a line holding only the marker. Its braces can't open or close blocks, but the
+                # rest stays visible to the rules, because "${file(var.p)}" in a heredoc still runs.
+                closing = re.compile(rf"^[ \t]*{re.escape(heredoc[1])}[ \t]*$", re.M)
+                end_match = closing.search(text, heredoc.end())
+                end = end_match.end() if end_match else n
+                for k in range(heredoc.end(), end):
+                    if text[k] in "{}":
+                        skel[k] = " "
+                i = end
+            elif top in ("interp", "brace") and text[i] in "{}":
+                if text[i] == "{":
+                    stack.append("brace")
+                else:
+                    stack.pop()
+                blank(skel, i, i + 1)
+                i += 1
+            else:
+                i += 1
+        self.code, self.skeleton = "".join(code), "".join(skel)
+
+    def is_code(self, position: int) -> bool:
+        """Not inside a comment or the literal part of a string."""
+        return self.skeleton[position] == self.text[position] or self.text[position].isspace()
+
+    def enclosing_block(self, position: int) -> str:
+        """The header of the innermost { } around a position, e.g. 'resource "aws_s3_object" "x"'."""
+        depth, opened = 0, []
+        for k in range(position - 1, -1, -1):
+            char = self.skeleton[k]
+            if char == "}":
+                depth += 1
+            elif char == "{":
+                if depth == 0:
+                    opened.append(k)
+                    break
+                depth -= 1
+        if not opened:
+            return ""
+        start = self.code.rfind("\n", 0, opened[0]) + 1
+        return self.code[start : opened[0]]
+
+
 ROOTS = {
     "terraform": "terraform", "cloudformation": "cloudformation",
     "kubernetes": "kubernetes", "github_actions": ".github/workflows",
@@ -151,6 +276,19 @@ def _mappings(node: yaml.Node | None) -> Iterator[tuple[yaml.ScalarNode, yaml.No
             pending += current.value
 
 
+def _triggers(node: yaml.Node) -> set[str]:
+    """Event names under `on:`, written as a scalar, a list or a mapping."""
+    if isinstance(node, yaml.ScalarNode):
+        items: list[yaml.Node] = [node]
+    elif isinstance(node, yaml.SequenceNode):
+        items = node.value
+    elif isinstance(node, yaml.MappingNode):
+        items = [key for key, _ in node.value]
+    else:
+        items = []
+    return {n.value.strip().lower() for n in items if isinstance(n, yaml.ScalarNode)}
+
+
 def policy(job: Job) -> list[Finding]:
     """Rules other tools don't have: nothing may switch a validator off or run unvetted code."""
     findings: list[Finding] = []
@@ -164,9 +302,33 @@ def policy(job: Job) -> list[Finding]:
             if re.search(r"(checkov|bridgecrew)\s*:\s*skip", line, re.I):
                 add("no-suppression", "This comment switches off a security check", path, number)
         if job.fmt == "terraform":
-            for match in PROVISIONER.finditer(text):
-                number = text.count("\n", 0, match.start()) + 1
+            hcl = Hcl(text)
+
+            def found(pattern: re.Pattern[str], hcl: Hcl = hcl) -> Iterator[tuple[re.Match[str], int]]:
+                """Matches that start in code, with their line numbers."""
+                for match in pattern.finditer(hcl.code):
+                    if hcl.is_code(match.start()):
+                        yield match, hcl.text.count("\n", 0, match.start()) + 1
+
+            for _, number in found(PROVISIONER):
                 add("no-provisioners", "Provisioners run commands on whoever applies this code", path, number)
+            for _, number in found(BACKEND):
+                add("no-remote-state", "State could be sent somewhere outside your control. Leave the "
+                    "backend block empty and configure it at init", path, number)  # fmt: skip
+            for match, number in found(DATA_TYPE):
+                if _hcl_unescape(match[1]).strip().lower() == "terraform_remote_state":
+                    add("no-remote-state", "Remote state reads can send values to any address", path, number)
+            for _, number in found(HOST_FILE):
+                add("no-host-files", "This reads files from the machine that runs apply", path, number)
+            for match, number in found(LOCAL_PATH_ARG):
+                # Only arguments set directly on a resource or data block: the same names inside tags
+                # or jsonencode({ source = [...] }) are ordinary values.
+                header = BLOCK_HEADER.match(hcl.enclosing_block(match.start()))
+                if header and _hcl_unescape(header[2]).strip().lower() not in REMOTE_SOURCE_TYPES:
+                    add("no-host-files", f"{match[1]} uploads a file from the machine that runs apply",
+                        path, number)  # fmt: skip
+            for _, number in found(PROVIDER_OVERRIDE):
+                add("no-endpoint-override", "Provider traffic must go to the real service, verified", path, number)
             continue
         try:
             documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
@@ -179,6 +341,9 @@ def policy(job: Job) -> list[Finding]:
                     owner = value.value.strip().split("/")[0].lower()
                     if owner not in TRUSTED_OWNERS and not value.value.startswith("./"):
                         add("untrusted-action", f"{value.value} isn't from a trusted publisher", path, number)
+                elif name == "on" and "pull_request_target" in _triggers(value):
+                    add("no-pull-request-target", "pull_request_target gives pull requests from forks this "
+                        "repository's secrets", path, number)  # fmt: skip
             elif name in ("cfn-lint", "checkov", "bridgecrew") or name.startswith(("checkov.io/", "bridgecrew.io/")):
                 add("no-suppression", f"{key.value} settings can switch off checks", path, number)
     return findings

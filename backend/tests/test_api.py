@@ -8,14 +8,14 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from moto import mock_aws
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app import accounts
 from app.config import get_settings
-from app.db.models import Connection, Run, RunEvent, Workspace
+from app.db.models import Connection, Run, RunEvent, UserSession, Workspace
 from app.db.runs import append_event, utcnow
 from app.db.session import transaction
-from app.delivery.github import DeliveryError, open_pull_request
+from app.delivery.github import DeliveryError, blob_sha, open_pull_request
 from app.main import app
 from app.sources import aws
 from app.sources.aws import assume_role, scan
@@ -112,6 +112,14 @@ def test_connection_secrets_are_write_only(client: TestClient) -> None:
     assert TOKEN not in stored
 
 
+def test_connections_are_limited(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api import connections
+
+    monkeypatch.setattr(connections, "MAX_CONNECTIONS", 2)
+    body = {"kind": "aws", "name": "x", "region": "us-east-1"}
+    assert [client.post("/api/connections", json=body).status_code for _ in range(3)] == [201, 201, 409]
+
+
 def test_run_quota(client: TestClient) -> None:
     with transaction() as db:
         db.scalars(select(Workspace)).one().monthly_runs = 1
@@ -159,6 +167,49 @@ def test_events_replay_after_last_seen(client: TestClient) -> None:
     with client.stream("GET", f"/api/runs/{run_id}/events", headers={"Last-Event-ID": "100"}) as response:
         ids = [int(line[4:]) for line in response.iter_lines() if line.startswith("id: ")]
     assert ids == list(range(101, 252))
+
+
+def test_stream_stops_after_sign_out(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run waiting on the user never finishes, so the stream itself must notice the session is gone."""
+    from app.api import runs as runs_api
+
+    monkeypatch.setattr(runs_api, "RECHECK_SECONDS", 0)
+    monkeypatch.setattr(runs_api, "POLL_SECONDS", 0.01)
+    run_id = start_run(client)
+    with client.stream("GET", f"/api/runs/{run_id}/events") as response:
+        assert response.status_code == 200
+        with transaction() as db:
+            db.execute(delete(UserSession))
+        lines = list(response.iter_lines())
+    assert "event: end" in lines
+
+
+def test_stream_has_a_lifetime(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It closes without "end", so the browser reconnects and the sign-in is checked again."""
+    from app.api import runs as runs_api
+
+    monkeypatch.setattr(runs_api, "STREAM_SECONDS", 0)
+    run_id = start_run(client)
+    with client.stream("GET", f"/api/runs/{run_id}/events") as response:
+        lines = list(response.iter_lines())
+    assert "event: end" not in lines
+
+
+@pytest.mark.parametrize(
+    ("status", "action", "body"),
+    [("awaiting_approval", "approve", {"approved": True}), ("failed", "retry", None)],
+)
+def test_runs_from_an_earlier_month_cant_continue(
+    client: TestClient, status: str, action: str, body: dict | None
+) -> None:
+    """Their tokens count toward a month that has ended, which would get around this month's allowance."""
+    run_id = start_run(client)
+    with transaction() as db:
+        run = db.get_one(Run, uuid.UUID(run_id))
+        run.status, run.created_at = status, utcnow() - timedelta(days=40)
+    response = client.post(f"/api/runs/{run_id}/{action}", json=body)
+    assert response.status_code == 409
+    assert "earlier month" in response.json()["detail"]
 
 
 def test_delete_old_run(client: TestClient) -> None:
@@ -242,6 +293,8 @@ def test_pull_request_can_be_retried(open_pulls: list[dict]) -> None:
             if ref in refs:
                 return httpx.Response(422, json={"message": "Reference already exists"})
             refs.add(ref)
+        if path == "/compare/main...groundplan/1":
+            return httpx.Response(200, json={"files": [{"filename": "a", "status": "added", "sha": blob_sha("x")}]})
         if path == "/pulls":
             if request.method == "GET":
                 assert request.url.params["head"] == "acme:groundplan/1"
@@ -259,6 +312,41 @@ def test_pull_request_can_be_retried(open_pulls: list[dict]) -> None:
         attempt()
     allowed = True
     assert attempt() == (open_pulls[0]["html_url"] if open_pulls else "https://github.com/pr/1")
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        [{"filename": "a", "status": "added", "sha": blob_sha("tampered")}],
+        [{"filename": "a", "status": "added", "sha": blob_sha("x")},
+         {"filename": ".github/workflows/steal.yml", "status": "added", "sha": blob_sha("y")}],
+        [{"filename": "a", "status": "renamed", "sha": blob_sha("x"), "previous_filename": "guard.yml"}],
+        [],
+    ],
+)  # fmt: skip
+def test_pull_request_refuses_an_existing_branch_with_other_content(listed: list[dict]) -> None:
+    """Someone else made the branch first. The report must not vouch for files it never checked."""
+    posted: list[str] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/repos/acme/infra")
+        if request.method == "POST":
+            posted.append(path)
+        if path == "/git/refs":
+            return httpx.Response(422, json={"message": "Reference already exists"})
+        if path.startswith("/compare/"):
+            return httpx.Response(200, json={"files": listed})
+        return httpx.Response(200, json={"default_branch": "main", "object": {"sha": "s"}, "tree": {"sha": "s"},
+                                         "sha": "s", "html_url": "https://github.com/pr/1"})  # fmt: skip
+
+    http = httpx.Client(transport=httpx.MockTransport(github))
+    with pytest.raises(DeliveryError, match="already exists with different files"):
+        open_pull_request("https://github.com/acme/infra", TOKEN, "groundplan/1", "t", "b", {"a": "x"}, http)
+    assert "/pulls" not in posted
+
+
+def test_blob_sha_matches_git() -> None:
+    assert blob_sha("hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a"  # git hash-object
 
 
 def test_pull_request() -> None:

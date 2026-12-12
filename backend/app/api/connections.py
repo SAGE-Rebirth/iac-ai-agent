@@ -8,16 +8,17 @@ import yaml
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.deps import Db, Me, owned_connection, rate_limit
-from app.db.models import Connection
+from app.db.models import Connection, Workspace
 from app.security import encrypt, new_token
 from app.sources.aws import REGION, ROLE_ARN, assume_role, role_template, scan
 from app.sources.repo import SourceError
 
 log = structlog.get_logger()
 router = APIRouter(prefix="/connections", tags=["connections"])
+MAX_CONNECTIONS = 20
 
 
 class GitHubIn(BaseModel):
@@ -77,6 +78,11 @@ def list_connections(db: Db, me: Me) -> list[ConnectionOut]:
 
 @router.post("", status_code=201)
 def create(body: Annotated[GitHubIn | AwsIn, Field(discriminator="kind")], db: Db, me: Me) -> ConnectionOut:
+    # Lock the workspace so parallel requests can't slip past the limit together.
+    db.execute(select(Workspace.id).where(Workspace.id == me.workspace.id).with_for_update())
+    count = db.scalar(select(func.count()).where(Connection.workspace_id == me.workspace.id)) or 0
+    if count >= MAX_CONNECTIONS:
+        raise HTTPException(409, f"A workspace can have {MAX_CONNECTIONS} connections. Remove one first.")
     connection = Connection(workspace_id=me.workspace.id, kind=body.kind, name=body.name, config={})
     if isinstance(body, GitHubIn):
         connection.encrypted_secret = encrypt(body.token.get_secret_value())
@@ -114,6 +120,7 @@ def template(connection_id: uuid.UUID, db: Db, me: Me) -> Response:
 def set_role(connection_id: uuid.UUID, body: RoleIn, db: Db, me: Me) -> ConnectionOut:
     connection = owned_connection(db, me, connection_id, "aws")
     connection.config = {**connection.config, "role_arn": body.role_arn}
+    log.info("connection_role_set", connection_id=str(connection_id), role_arn=body.role_arn, user_id=str(me.user.id))
     return _out(connection)
 
 

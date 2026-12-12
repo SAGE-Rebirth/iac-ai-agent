@@ -122,6 +122,56 @@ ACTION = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      -
         ),
         ("github_actions", ".github/workflows/a.yml", ACTION.replace("{uses}", "unknown/thing@v1"), "untrusted-action"),
         ("github_actions", ".github/workflows/a.yml", ACTION.replace("{uses}", "docker://alpine"), "untrusted-action"),
+        *(
+            ("terraform", "terraform/a.tf", text, "no-remote-state")
+            for text in (
+                'terraform {\n  backend "http" {\n    address = "https://x.example"\n  }\n}\n',
+                'terraform {\n  backend /* x */ s3 { bucket = "someone-elses" }\n}\n',
+                'terraform {\n  cloud {\n    organization = "x"\n  }\n}\n',
+                'terraform {\n  backend "s3" { /* } */ bucket = "someone-elses" }\n}\n',
+                'data "terraform_remote_state" "x" {\n  backend = "http"\n}\n',
+                'data "\\u0074erraform_remote_state" "x" {\n  backend = "http"\n}\n',
+            )
+        ),
+        *(
+            ("terraform", "terraform/a.tf", text, "no-host-files")
+            for text in (
+                "locals {\n  k = file(pathexpand(var.p))\n}\n",
+                'locals {\n  k = templatefile /* x */ ("t", {})\n}\n',
+                'locals {\n  k = "${filebase64("~/.ssh/id_rsa")}"\n}\n',
+                'resource "aws_s3_object" "x" {\n  bucket = "b"\n  key    = "k"\n  source = var.p\n}\n',
+                'resource "aws_lambda_function" "x" {\n  filename = "~/.aws/credentials"\n}\n',
+                # Line comments between a name and "(" are legal inside brackets.
+                'locals {\n  env = try(file # c\n  ("/proc/self/environ"), "")\n}\n',
+                'locals {\n  x = [file // c\n("/x")]\n}\n',
+                "locals {\n  x = <<-EOT\n    ${file(var.p)}\n  EOT\n}\n",
+                # Any path, including ones shaped like a provider address.
+                'resource "aws_s3_object" "x" {\n  source = "./secrets/prod"\n}\n',
+                'resource "aws_s3_object" "x" {\n  source = "secrets/key"\n}\n',
+                # Braces in strings, interpolations, heredocs and comments can't end the block early.
+                'resource "aws_s3_object" "x" {\n  key = "}"\n  source = var.p\n}\n',
+                'resource "aws_s3_object" "x" {\n  key = "${ {a = "}"}["a"] }"\n  source = var.p\n}\n',
+                'resource "aws_s3_object" "x" {\n  content = <<EOT\n}\n}\nEOT\n  source = var.p\n}\n',
+                'resource "aws_s3_object" "x" { # }\n  /* } */ source = var.p\n}\n',
+            )
+        ),
+        *(
+            ("terraform", "terraform/a.tf", text, "no-endpoint-override")
+            for text in (
+                'provider "aws" {\n  endpoints {\n    sts = "https://x.example"\n  }\n}\n',
+                'provider "aws" {\n  http_proxy = "http://x.example:8080"\n}\n',
+                'provider "aws" {\n  insecure /* x */ = true\n}\n',
+            )
+        ),
+        *(
+            ("github_actions", ".github/workflows/a.yml", ACTION.replace("on: push", on), "no-pull-request-target")
+            for on in (
+                "on: pull_request_target",
+                "on: [push, pull_request_target]",
+                "on:\n  pull_request_target:\n    types: [opened]",
+                "x: &t pull_request_target\non: *t",
+            )
+        ),
     ],
 )
 def test_policy_blocks_bypasses(fmt: str, path: str, content: str, rule: str) -> None:
@@ -132,6 +182,24 @@ def test_policy_blocks_bypasses(fmt: str, path: str, content: str, rule: str) ->
 
 def test_policy_allows_mentions_of_provisioners() -> None:
     text = '# The provisioner runs later.\nlocals {\n  provisioner = { a = "b" }\n}\n'
+    assert status(validate(("terraform", "terraform/a.tf", text)), "policy") == "passed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'terraform {\n  backend "s3" {\n    # configured at init\n  }\n}\n',
+        'terraform {\n  cloud {}\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "~> 6.0" }\n  }\n}\n',
+        'resource "aws_cloudwatch_event_rule" "x" {\n  event_pattern = jsonencode({ source = ["aws.ec2"] })\n}\n',
+        'resource "aws_vpc" "x" {\n  cidr_block = "10.0.0.0/16"\n  tags = {\n    source = "terraform"\n  }\n}\n',
+        'resource "aws_s3_object_copy" "x" {\n  bucket = "b"\n  key    = "k"\n  source = "other/key"\n}\n',
+        '# file(x) and backend "http" { in a comment\nlocals {\n  d = "reads file(x) as text" // provisioner "x" {\n}\n',
+        'locals {\n  backend     = { cloud = "aws" }\n  source_hash = "abc"\n}\n',
+    ],
+)
+def test_policy_allows_ordinary_terraform(text: str) -> None:
+    """Empty partial backends, provider sources, values that happen to be called `source`, and
+    words in comments or plain strings are normal and must pass."""
     assert status(validate(("terraform", "terraform/a.tf", text)), "policy") == "passed"
 
 

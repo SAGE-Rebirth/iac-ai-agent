@@ -1,6 +1,8 @@
 """Opens a pull request through GitHub's Git data API, so no local checkout is needed."""
 
+import hashlib
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -9,6 +11,16 @@ from app.sources.repo import github_headers, parse_repo_url
 
 class DeliveryError(Exception):
     """The pull request couldn't be opened. The message is written for the user."""
+
+
+# GitHub stops listing changed files here, so a longer list can't be checked.
+_COMPARE_LIMIT = 300
+
+
+def blob_sha(content: str) -> str:
+    """The id git gives a file with this content."""
+    data = content.encode()
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
 def open_pull_request(
@@ -48,9 +60,22 @@ def open_pull_request(
         })  # fmt: skip
         commit = call("POST", "/git/commits", {"message": title, "tree": tree["sha"], "parents": [head]})
         created = call("POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
-        # No ref means an earlier attempt already made the branch. It's named after a finished run, whose
-        # files never change, so use it as it is instead of overwriting anyone's edits to it.
-        if created is None and (pulls := call("GET", f"/pulls?state=open&head={owner}:{branch}")):
-            return str(pulls[0]["html_url"])
+        if created is None:
+            # An earlier attempt, or someone else, already made the branch. It's never overwritten, and it's
+            # only used if it changes exactly our files to exactly our content: the pull request carries the
+            # validation report, which must not vouch for code the validators never saw.
+            listed = call("GET", f"/compare/{quote(default, safe='/')}...{quote(branch, safe='/')}").get("files") or []
+            # Renames and deletions touch paths outside our files, so only additions and edits can match.
+            changed = {f["filename"]: f.get("sha") for f in listed if f.get("status") in ("added", "modified")}
+            if (
+                len(changed) != len(listed)
+                or len(listed) >= _COMPARE_LIMIT
+                or changed != {p: blob_sha(c) for p, c in files.items()}
+            ):
+                raise DeliveryError(
+                    f"The branch {branch} already exists with different files. Delete it and try again."
+                )
+            if pulls := call("GET", f"/pulls?state=open&head={owner}:{quote(branch, safe='/')}"):
+                return str(pulls[0]["html_url"])
         pull = call("POST", "/pulls", {"title": title, "body": body, "head": branch, "base": default})
         return str(pull["html_url"])

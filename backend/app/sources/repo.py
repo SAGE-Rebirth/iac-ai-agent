@@ -24,9 +24,14 @@ MAX_KEPT = 4_000_000
 MAX_FILES = 5_000
 MAX_SECONDS = 60
 SKIP_DIRS = {"node_modules", "vendor", ".git", "dist", "build", ".venv", "venv", "target", "__pycache__"}
+# Files that exist to hold credentials. Their contents are also redacted, for copies under other names.
 SKIP_NAMES = re.compile(
-    r"^\.env(?!\.(example|sample|template)$)|\.(pem|key|p12|pfx|tfstate|tfstate\.backup)$|^id_[a-z0-9]+$"
+    r"^\.env(?!\.(example|sample|template)$)|\.(pem|key|p12|pfx|jks|keystore|kdbx|tfstate|tfstate\.backup)$"
+    r"|^id_[a-z0-9]+$|^[._]netrc$|^\.git-credentials$|^\.pgpass$|^\.dockercfg$|^kubeconfig|^credentials$",
+    re.I,
 )
+# Credential files whose names are only telling inside a particular folder.
+SKIP_PATHS = re.compile(r"(?:^|/)(?:\.docker/config\.json|\.kube/config|\.aws/config)$")
 
 
 class SourceError(Exception):
@@ -87,7 +92,7 @@ def unpack(name: str, archive: bytes) -> Snapshot:
                     continue
                 path = "/".join(parts)
                 listing.append(path)
-                if member.size > MAX_FILE or SKIP_NAMES.search(parts[-1]):
+                if member.size > MAX_FILE or SKIP_NAMES.search(parts[-1]) or SKIP_PATHS.search(path):
                     continue
                 if kept + member.size > MAX_KEPT:
                     truncated = True
