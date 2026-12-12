@@ -1,4 +1,4 @@
-# Groundplan
+# GroundPlan IAC AI Agent
 
 **Infrastructure code that's been checked before you read it.** Describe an environment, or point at a GitHub repo or AWS account. AI agents draft a plan and, once you approve it, write Terraform, CloudFormation, Kubernetes manifests and GitHub Actions. Real validators mark what's wrong, and the agents fix it.
 
@@ -12,7 +12,7 @@ make env   # creates .env with fresh secrets
 make up    # builds and starts everything on http://localhost:8080
 ```
 
-Without a key, Groundplan runs in **demo mode**: agent replies are scripted for one sample project, while the workflow, validators and repair loop are real. For live mode, set `GEMINI_API_KEY` in `.env` and run `make up` again.
+Without a key, GroundPlan IAC AI Agent runs in **demo mode**: agent replies are scripted for one sample project, while the workflow, validators and repair loop are real. For live mode, set `GEMINI_API_KEY` in `.env` and run `make up` again.
 
 ## How it works
 1. **Understand.** An agent reads your description, repo or account, and asks only questions that would change the design.
@@ -20,7 +20,7 @@ Without a key, Groundplan runs in **demo mode**: agent replies are scripted for 
 3. **Write.** A specialist agent writes each format.
 4. **Check.** OpenTofu, cfn-lint, kubeconform, actionlint, Checkov and a built-in policy run in a sandbox with no secrets and no internet access.
 5. **Repair.** Errors go back to the agent that wrote the file, up to three times. Every revision is kept, so you can see what changed.
-6. **Deliver.** Download the code or open a pull request. Groundplan never deploys anything.
+6. **Deliver.** Download the code or open a pull request. GroundPlan IAC AI Agent never deploys anything.
 
 ![The change an agent made to fix a validation error](docs/images/repair.png)
 
